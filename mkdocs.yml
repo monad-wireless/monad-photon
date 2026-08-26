@@ -1,0 +1,74 @@
+# Documentation config — read by Zensical (https://zensical.org/), the Material
+# for MkDocs team's static site generator. Build:  zensical build  ->  ./site
+# Preview: zensical preview.  Zensical reads this standard mkdocs.yml natively.
+
+site_name: monad-photon
+site_description: >-
+  Reverse-engineering the Realtek RTL8721DM baseband from a debugger, and an
+  evidence-backed negative result on extracting Wi-Fi CSI from it.
+
+site_url: https://monad-wireless.github.io/monad-photon/
+repo_url: https://github.com/monad-wireless/monad-photon
+repo_name: monad-photon
+edit_uri: edit/master/docs/
+
+theme:
+  name: material
+  palette:
+    # Cyan == "this is a measurement". Light + dark, toggled.
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: cyan
+      accent: cyan
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: cyan
+      accent: cyan
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.tracking
+    - toc.follow
+    - content.code.copy
+    - content.code.annotate
+    - search.suggest
+    - search.highlight
+  icon:
+    repo: fontawesome/brands/github
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - footnotes
+  - toc:
+      permalink: true
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.superfences
+  - pymdownx.inlinehilite
+  - pymdownx.details
+  - pymdownx.emoji
+
+nav:
+  - Home: index.md
+  - The board:
+      - Hardware: HARDWARE.md
+      - Build & flash: BUILD-AND-FLASH.md
+  - The CSI investigation:
+      - "Can this chip give CSI? (the answer)": CSI-ACCESSIBILITY-NOTE.md
+      - The full experimental log: CSI-FEASIBILITY.md
+      - Firmware-patch feasibility: FIRMWARE-PATCH-STUDY.md
+      - Method — the register hunt: REGISTER-HUNT.md
+  - Operating notes:
+      - Illuminator cadence: CADENCE.md
+      - Spectrum etiquette: SPECTRUM-ETIQUETTE.md
+      - Geometry protocol: GEOMETRY-PROTOCOL.md
+      - Firmware lifecycle: LIFECYCLE.md

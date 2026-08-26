@@ -1,0 +1,56 @@
+# Build the documentation with Zensical (https://zensical.org/) and publish it to
+# GitHub Pages. Enable Pages for the repo once (Settings -> Pages -> Source:
+# "GitHub Actions"); after that, every push to master redeploys the site.
+name: docs
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "docs/**"
+      - "mkdocs.yml"
+      - ".github/workflows/docs.yml"
+  workflow_dispatch:
+
+# Least-privilege token, plus the pages/id-token scopes the deploy needs.
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One live deployment at a time; don't cancel an in-flight publish.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Zensical
+        # pymdown-extensions provides the pymdownx.* markdown extensions the
+        # config uses; harmless if Zensical already bundles them.
+        run: pip install zensical pymdown-extensions
+
+      - name: Build the site
+        run: zensical build   # outputs to ./site
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

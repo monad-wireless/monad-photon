@@ -1,0 +1,16 @@
+diff --git a/third_party/ambd_sdk/include.mk b/third_party/ambd_sdk/include.mk
+index 13de86ac3..c970dfb5a 100644
+--- a/third_party/ambd_sdk/include.mk
++++ b/third_party/ambd_sdk/include.mk
+@@ -51,7 +51,11 @@ ifneq ("$(ARM_CPU)","cortex-m23")
+ # Cortex-M33 (KM4)
+ # Hack of the century!
+ LIBS_EXT_END += -Wl,--wrap=rtw_hal_fill_h2c_cmd -Wl,--wrap=rtw_write32 -Wl,--wrap=rtw_write16 -Wl,--wrap=rtw_write8 -Wl,--wrap=bt_coex_handle_specific_evt -Wl,--wrap=usb_hal_read_interrupts -Wl,--wrap=usb_hal_clear_interrupts
++ifeq ("$(MONAD_MP)","y")
++LIBS_EXT_END += $(TARGET_AMBD_SDK_PROJECT_LIB_PATH)/lib_wlan_mp.a
++else
+ LIBS_EXT_END += $(TARGET_AMBD_SDK_PROJECT_LIB_PATH)/lib_wlan.a
++endif
+ LIBS_EXT_END += $(TARGET_AMBD_SDK_PROJECT_LIB_PATH)/lib_wps.a
+ ifneq ("$(MODULE)", "user-part")
+ LIBS_EXT_END += $(TARGET_AMBD_SDK_BLUETOOTH_PATH)/board/amebad/lib/btgap.a

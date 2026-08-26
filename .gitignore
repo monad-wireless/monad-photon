@@ -1,0 +1,39 @@
+# ── Build output (lives in the SDK tree, never committed) ───────────────
+*.o
+*.o.d
+*.a
+*.bin
+*.hex
+*.map
+*.lst
+*.elf
+build/
+deviceos/target/
+deviceos/target-mp/
+deviceos/target-nomp/
+*.crc_block
+*.no_crc
+
+# ── Build + session logs (reproducible, and may contain local paths) ────
+*.log
+deviceos/build-*.log
+
+# ── Register/capture dumps (large, reproducible, may hold local network
+#    detail). A curated handful of examples lives under docs/examples/. ──
+captures/
+!captures/.gitkeep
+
+# ── Tooling caches ──────────────────────────────────────────────────────
+.mypy_cache/
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
+
+# ── Docs site build output (Zensical / MkDocs) ──────────────────────────
+site/
+
+# ── Third-party scripts we vendor locally but must NOT redistribute ──────
+# Particle's OpenOCD flash driver for the RTL872x. Fetch it yourself from
+# Particle's device-os repo — see debug/README.md.
+debug/particle/
