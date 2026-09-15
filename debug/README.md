@@ -174,9 +174,37 @@ R 0810 deadbeef 00000001 00000002 ffffffff
 Two unknowns I had documented are simply gone:
 
 - **The DAP ID is `0x6ba02477`.** My config accepted any ID.
-- **`target create ... cortex_m -dap ...` takes no `-ap-num`.** KM4 is on the
-  default access port, so the "which AP?" question does not arise. I removed the
-  `ap_scan` helper written for it.
+- **`target create ... cortex_m -dap ...` takes no `-ap-num`.** I first wrote here
+  that this puts KM4 on the default access port. **That was wrong.** On
+  2026-09-15 the examine step reported `Cortex-M23 r1p0`, which is **KM0**. The
+  Wi-Fi driver runs on KM4 (Cortex-M33), so the default target is not the core
+  the register hunt cares about. **KM4 is on access port 2** (found 2026-09-15
+  by reading the AP ID registers at the DP level and the CPUID through each):
+
+  | AP | IDR | BASE | CPUID via it | Core |
+  |---|---|---|---|---|
+  | 0 | `0x54770002` (APB-AP) | `0x80000003` | `0x721cd200` | KM0, Cortex-M23 |
+  | 1 | `0x84770001` (AHB-AP) | `0xe00ff003` | `0x721cd200` | KM0 again (alias) |
+  | 2 | `0x84770001` (AHB-AP) | `0xe00ff003` | **`0x721fd220`** | **KM4** |
+  | 3 | `0x54770002` (APB-AP) | — | — | not tried |
+
+  ```
+  target create rtl872x.km4 cortex_m -endian little -dap rtl872x.dap -ap-num 2
+  ```
+  examines and runs alongside the default target. `dap apreg <n> 0xFC` is safe
+  (a DP-level register read); `dap info` is not (it walks ROM tables through the
+  bus). The 6.2.1 image links `rtl8721d_query_rx_phy_status` at `0x020ca3ac`,
+  the breakpoint the frame-synchronous phy-status read (R3) would use.
+
+> **Do not read the WLAN block from the debugger.** On 2026-09-15 a single
+> `mdw 0x40083000` through KM0's access port stalled the AP ("stalled AP
+> operation, issuing ABORT"). After that the DAP stayed dead: `init` could not
+> find a MEM-AP, a DP ABORT and a `CDBGRSTREQ` pulse did not clear it, and only a
+> power cycle of the board recovers it. This is the same failure the `dap info`
+> warning describes. The WLAN window (`0x40080000`–`0x400fffff`) is safe only
+> from KM4 firmware with power save off, which is what the `ATMN` verbs do. The
+> `wlan_*` procs in `monad-hunt.cfg` are therefore retired; they are kept for the
+> record.
 
 It also provides, ready to call:
 

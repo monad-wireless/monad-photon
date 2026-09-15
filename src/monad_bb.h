@@ -48,3 +48,13 @@ void  monad_psd_ab(int igi, int ch_sig, int ch_ctrl);
 void  monad_psd_live(int ch, int input);
 void  monad_phy_raw(void);
 void  monad_phy_raw_track(int n, int ms);
+
+/* 2026-09-15: LA mode, the baseband logic-analyser capture engine. Written
+ * from the public phydm recipe, unbuilt and untested. See monad_bb.c. */
+void  monad_la_probe(void);
+void  monad_la_run(u32 dbg_port, int trig_mode, u32 trig_sel, int smp_rate,
+                   u32 trig_us, int dma_type, int edge, int timeout_ms);
+void  monad_la_buf(u32 page, int nwords, int direct);
+
+/* 2026-09-15: efuse logical map, read-only (firmware-route preconditions). */
+void  monad_efuse_dump(u32 off, int n);

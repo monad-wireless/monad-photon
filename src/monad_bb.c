@@ -288,6 +288,257 @@ void monad_romlog(int enable)
 }
 
 /* ================================================================
+ * LA mode -- the baseband logic-analyser capture engine (2026-09-15)
+ *
+ * lib_wlan.a ships phydm_adc_sampling.o as a 496-byte member with no
+ * symbols: Realtek compiled the LA driver out of the AmebaD build. Whether
+ * the HARDWARE block is present is unknown, and these verbs are the test.
+ * The recipe is the public phydm (rtl8812au v5.6.4.2,
+ * hal/phydm/phydm_adc_sampling.c), taking the branches for the ic class
+ * that is neither 11AC nor JGR3 -- the class whose debug port is
+ * 0x908/0xdf4, which is what this part answered on 2026-08-25.
+ *
+ *   BB  0x908          debug-port index = the signal the LA samples
+ *   BB  0x9a0[4:0]     BB trigger select      [7:5]  sample rate 0=80M 1=40M
+ *                      2=20M 3=10M 4=5M 5=2.5M 6=1.25M
+ *       0x9a0[11:8]    DMA data type          [31]   trigger edge 0=pos 1=neg
+ *   BB  0x8b4[7:0]     = 0x80  ADC-sample enable (odm_write_1byte)
+ *   MAC 0x7c0[0]       LA block enable        [1]    BB-ADC-mode busy bit
+ *       0x7c0[3]       MAC-trigger busy bit   [7:6]  MAC trigger signal
+ *                      (0 crc ok, 1 crc fail, 2 cca, 3 register)
+ *       0x7c0[5]       manual trigger (mode 3)  [14:8] trigger-time count
+ *       0x7c0[30:16]   finish address, 8-byte units   [31] buffer wrapped
+ *   MAC 0x7cc[20:18]   trigger-time unit, 2^n us
+ *   MAC 0x106 = 0x69   unlock; 0x140[15:0] = 0x780 + page; then the 4 KiB
+ *                      window at 0x8000.. shows that page of the TX packet
+ *                      buffer, where the LA writes its samples.
+ *
+ * What it would give: one debug-port tap sampled by silicon at up to the
+ * baseband clock, frame-locked by a CRC-OK or CCA trigger, 8 bytes per
+ * sample. The 2.48 MHz KM4 loop of 2026-08-26 is ~30x too slow for a value
+ * stream serialised at the BB clock, and "a scalar that never repeats
+ * across frames" is exactly what such a stream looks like undersampled.
+ *
+ * The buffer geometry (start/end inside the TX packet buffer) is per-IC
+ * and the public table has no 8721D entry, so `labuf` reads a page by
+ * number and the geometry is found by looking.
+ *
+ * Every MAC write here is a read-modify-write of a word below 0x800 on
+ * the direct bus, which needs power save off (monad_probe_* does the
+ * same). A write that does not stick in `laprobe` means no LA block, and
+ * the route closes there.
+ * ================================================================ */
+
+#include "monad_regprobe.h"
+
+#define MONAD_LA_MAC(off)  (*(volatile u32 *)(0x40080000u + (u32)(off)))
+
+static u32 monad_la_mac_rd(u32 off)
+{
+	return MONAD_LA_MAC(off & ~3u);
+}
+
+/* Read-modify-write one word. `mask` and `val` are already in bit
+ * position; `off` must be word-aligned. */
+static void monad_la_mac_rmw(u32 off, u32 mask, u32 val)
+{
+	u32 word = off & ~3u;
+	u32 cur = MONAD_LA_MAC(word);
+	u32 nxt = (cur & ~mask) | (val & mask);
+	MONAD_LA_MAC(word) = nxt;
+	printf("\n\r[monad] MAC 0x%04x: %08x -> %08x (mask %08x)", (unsigned)word,
+	       (unsigned)cur, (unsigned)nxt, (unsigned)mask);
+}
+
+static u32 monad_la_time_unit(u32 us)
+{
+	if (us < 128) return 0;
+	if (us < 256) return 1;
+	if (us < 512) return 2;
+	if (us < 1024) return 3;
+	if (us < 2048) return 4;
+	if (us < 4096) return 5;
+	return 6;
+}
+
+void monad_la_probe(void)
+{
+	static const u32 mac_regs[] = {0x7c0, 0x7c4, 0x7c8, 0x7cc, 0x140, 0x144, 0x148, 0x104};
+	static const u32 bb_regs[] = {0x9a0, 0x8b4, 0x908, 0xdf4};
+	u32 before, after, restored;
+	unsigned i;
+
+	printf("\n\r[monad] LAPROBE  LA capture-engine registers (public phydm recipe)");
+	for (i = 0; i < sizeof(mac_regs) / sizeof(mac_regs[0]); i++)
+		printf("\n\rM %04x %08x", (unsigned)mac_regs[i], (unsigned)monad_la_mac_rd(mac_regs[i]));
+	for (i = 0; i < sizeof(bb_regs) / sizeof(bb_regs[0]); i++)
+		printf("\n\rB %04x %08x", (unsigned)bb_regs[i], (unsigned)monad_bb_read(bb_regs[i]));
+
+	/* Write test 1: MAC 0x7c0[0], the LA block enable. Toggle and restore. */
+	before = monad_la_mac_rd(0x7c0);
+	monad_la_mac_rmw(0x7c0, 0x1, (before & 1) ? 0 : 1);
+	after = monad_la_mac_rd(0x7c0);
+	monad_la_mac_rmw(0x7c0, 0x1, before & 1);
+	restored = monad_la_mac_rd(0x7c0);
+	printf("\n\r[monad] MAC 0x7c0[0]: %08x -> %08x -> %08x  %s", (unsigned)before,
+	       (unsigned)after, (unsigned)restored,
+	       ((before ^ after) & 1) ? "STICKS" : "does not stick");
+
+	/* Write test 2: BB 0x9a0[7:5], the LA sample rate. Toggle and restore. */
+	before = monad_bb_read(0x9a0);
+	monad_bb_write(0x9a0, 0xe0, ((before >> 5) & 7) == 2 ? 3 : 2);
+	after = monad_bb_read(0x9a0);
+	monad_bb_write(0x9a0, 0xe0, (before >> 5) & 7);
+	restored = monad_bb_read(0x9a0);
+	printf("\n\r[monad] BB 0x9a0[7:5]: %08x -> %08x -> %08x  %s", (unsigned)before,
+	       (unsigned)after, (unsigned)restored,
+	       ((before ^ after) & 0xe0) ? "STICKS" : "does not stick");
+
+	printf("\n\r[monad] LAPROBE end -- a write that sticks is necessary, not sufficient,"
+	       " for an LA block. A read of 0x7c0 that is constant 0 or 0xeaeaeaea is absence.");
+}
+
+void monad_la_run(u32 dbg_port, int trig_mode, u32 trig_sel, int smp_rate,
+                  u32 trig_us, int dma_type, int edge, int timeout_ms)
+{
+	u32 unit, cnt, v, poll_bit;
+	int waited = 0;
+
+	printf("\n\r[monad] LA dbg_port=0x%x mode=%d sel=0x%x rate=%d(%d MHz) trig_us=%u"
+	       " dma=%d edge=%d timeout=%d ms",
+	       (unsigned)dbg_port, trig_mode, (unsigned)trig_sel, smp_rate,
+	       80 >> (smp_rate & 7), (unsigned)trig_us, dma_type, edge, timeout_ms);
+
+	/* 1. BB: debug-port index, trigger select, dma type, edge, sample rate. */
+	monad_bb_write(g_dbg_idx_reg, 0xffffffffu, dbg_port);
+	monad_bb_write(0x9a0, 0x1f, (trig_mode == 4) ? 0 : (trig_sel & 0x1f));
+	monad_bb_write(0x9a0, 0xf00, (u32)dma_type & 0xf);
+	monad_bb_write(0x9a0, 0x80000000u, edge ? 1u : 0u);
+	monad_bb_write(0x9a0, 0xe0, (u32)smp_rate & 7);
+	printf("\n\r[monad] BB 0x%03x = %08x  0x9a0 = %08x", (unsigned)g_dbg_idx_reg,
+	       (unsigned)monad_bb_read(g_dbg_idx_reg), (unsigned)monad_bb_read(0x9a0));
+
+	/* 2. Trigger time: unit in 0x7cc[20:18], count in 0x7c0[14:8]. */
+	unit = monad_la_time_unit(trig_us);
+	cnt = (trig_us >> unit) & 0x7f;
+	monad_la_mac_rmw(0x7cc, 0x7u << 18, unit << 18);
+	monad_la_mac_rmw(0x7c0, 0x7f00, cnt << 8);
+
+	/* 3. ADC-sample enable. */
+	monad_bb_write(0x8b4, 0xff, 0x80);
+
+	/* 4. MAC IQ-dump control: clear, enable, pick the trigger path. */
+	monad_la_mac_rmw(0x7c0, 0xff, 0);
+	monad_la_mac_rmw(0x7c0, 0x1, 0x1);
+	if (trig_mode == 4) {
+		/* MAC trigger: reference mask in 0x7c4, signal in 0x7c8, MAC dbg port
+		 * 0x38[23:16], enable 0xf4[16]. */
+		monad_la_mac_rmw(0x7c0, 0x4, 0x4);
+		monad_la_mac_rmw(0x7c0, 0x18, ((u32)edge & 3) << 3);
+		monad_la_mac_rmw(0xf4, 1u << 16, 1u << 16);
+		monad_la_mac_rmw(0x38, 0xff0000, (dbg_port & 0xff) << 16);
+		monad_la_mac_rmw(0x7c4, 0xffffffffu, 0);
+		monad_la_mac_rmw(0x7c8, 0xffffffffu, trig_sel);
+		poll_bit = 0x4;
+	} else {
+		if (trig_mode == 1) {
+			/* BB samples, MAC event triggers. */
+			monad_la_mac_rmw(0x7c0, 0x8, 0x8);
+			monad_la_mac_rmw(0x7c0, 0xc0, (trig_sel & 3) << 6);
+			if (trig_sel == 3)
+				monad_la_mac_rmw(0x7c0, 0x20, 0x20);
+		}
+		monad_la_mac_rmw(0x7c0, 0x2, 0x2);
+		poll_bit = 0x2;
+	}
+	printf("\n\r[monad] armed: 0x7c0 = %08x, busy bit 0x%x", (unsigned)monad_la_mac_rd(0x7c0),
+	       (unsigned)poll_bit);
+
+	/* 5. Poll the busy bit. phydm polls every 100 ms for 2 s. */
+	while (waited < timeout_ms) {
+		v = monad_la_mac_rd(0x7c0);
+		if (!(v & poll_bit))
+			break;
+		vTaskDelay(20);
+		waited += 20;
+	}
+	v = monad_la_mac_rd(0x7c0);
+	printf("\n\r[monad] LA %s after %d ms: 0x7c0 = %08x  wrapped=%u"
+	       "  finish8B[30:16]=0x%x  finish8B[30:15]=0x%x",
+	       (v & poll_bit) ? "TIMEOUT" : "done", waited, (unsigned)v, (unsigned)(v >> 31),
+	       (unsigned)((v & 0x7fff0000u) >> 16), (unsigned)((v & 0x7fff8000u) >> 15));
+
+	/* 6. Disarm. The buffer is read separately, because its geometry is unknown. */
+	monad_la_mac_rmw(0x7c0, 0xff, 0);
+	printf("\n\r[monad] LA end -- read the buffer with ATMN=labuf,<page>[,<n>,<direct>]");
+}
+
+void monad_la_buf(u32 page, int nwords, int direct)
+{
+	int i;
+	u32 first;
+
+	if (nwords < 1) nwords = 64;
+	if (nwords > 1024) nwords = 1024;     /* one 4 KiB page */
+	printf("\n\r[monad] LABUF page=0x%x (0x140[15:0]=0x%04x) nwords=%d %s"
+	       "\n\r[monad] WARNING: the 0x8000 window is untested on this part;"
+	       " a bus hang here means it is not mapped there",
+	       (unsigned)page, (unsigned)(0x780 + page), nwords,
+	       direct ? "direct bus 0x40088000" : "driver accessor 0x8000");
+	monad_la_mac_rmw(0x104, 0xffu << 16, 0x69u << 16);          /* 0x106 = 0x69 */
+	monad_la_mac_rmw(0x140, 0xffff, (0x780 + page) & 0xffff);
+	printf("\n\r[monad] 0x140 = %08x", (unsigned)monad_la_mac_rd(0x140));
+	first = direct ? MONAD_LA_MAC(0x8000) : monad_bb_read(0x8000);
+	printf("\n\r[monad] first word = %08x", (unsigned)first);
+	for (i = 0; i < nwords; i++)
+		g_cap_buf[i] = direct ? MONAD_LA_MAC(0x8000 + 4u * (u32)i)
+		                      : monad_bb_read(0x8000 + 4u * (u32)i);
+	monad_la_mac_rmw(0x104, 0xffu << 16, 0);                      /* 0x106 = 0 */
+	for (i = 0; i < nwords; i++) {
+		if ((i & 7) == 0)
+			printf("\n\rL %04x", (unsigned)(4 * i));
+		printf(" %08x", (unsigned)g_cap_buf[i]);
+	}
+	printf("\n\r[monad] LABUF end");
+}
+
+/* ================================================================
+ * Efuse logical map (2026-09-15) -- the firmware-route preconditions.
+ *
+ * Device OS reads the whole 1 KiB logical map with EFUSE_LMAP_READ on KM4
+ * (hal/src/rtl872x/efuse.cpp), so the call is known-safe from our thread.
+ * Offsets that matter (device-os platform/MCU/rtl872x/inc/flash_mal.h and
+ * the SDK's rtl8721d_efuse.h): 0x130 USER_KEY_0, bit0 = PART1_ENCRYPTED_BIT
+ * (bit still SET means part1 is NOT encrypted); 0x190..0x19f RSIP key;
+ * 0x1a0..0x1bf secure-boot public key; 0x1c0/0x1c1 security config.
+ * A slot reading all 0xff is unprogrammed. Read-only: nothing here writes.
+ * ================================================================ */
+
+extern u32 EFUSE_LMAP_READ(u8 *pbuf);
+
+void monad_efuse_dump(u32 off, int n)
+{
+	static u8 lmap[1024];
+	int i;
+	u32 rc;
+
+	if (off >= 1024) off = 0;
+	if (n < 1) n = 16;
+	if (off + (u32)n > 1024) n = (int)(1024 - off);
+	rc = EFUSE_LMAP_READ(lmap);
+	printf("\n\r[monad] EFUSE logical map, EFUSE_LMAP_READ rc=%u, bytes 0x%03x..0x%03x",
+	       (unsigned)rc, (unsigned)off, (unsigned)(off + (u32)n - 1));
+	for (i = 0; i < n; i++) {
+		if ((i & 15) == 0)
+			printf("\n\rE %03x", (unsigned)(off + (u32)i));
+		printf(" %02x", lmap[off + (u32)i]);
+	}
+	printf("\n\r[monad] USER_KEY_0 (0x130) = 0x%02x -> part1 %s (bit0 set = not encrypted)",
+	       lmap[0x130], (lmap[0x130] & 1) ? "NOT encrypted" : "ENCRYPTED");
+	printf("\n\r[monad] EFUSE end");
+}
+
+/* ================================================================
  * Direct-bus baseband access and frame-triggered capture (2026-08-26)
  *
  * rtl8721d_read_bb_reg (disassembled from deviceos.elf, 0x0207c558) is:

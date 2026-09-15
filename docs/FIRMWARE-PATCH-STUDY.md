@@ -162,6 +162,98 @@ The honest recommendation is a **staircase, not a leap**:
 The firmware patch is not impossible. It is disproportionate — unless §5.1 or
 §5.2 surprises us, which is exactly why they are cheap and first.
 
+## 7. Results of the de-risking plan (2026-09-15)
+
+Steps 5.1 and 5.3 were run offline. Step 5.4 (the FAE question) is unchanged and
+still the cheapest decisive move. Step 5.2 did not become applicable.
+
+### 7.1 Step 5.1 — the open AmebaDplus driver gives no register handle
+
+`Ameba-AIoT/ameba-rtos` ships `example/wifi/wifi_csi` and the API, and nothing
+else. The CSI HAL — `wifi_hal_csi_cfg`, `wifi_hal_csi_en`, `wifi_hal_csi_pkt_hdl`,
+`wifi_hal_csi_deinit` — lives inside the closed driver library;
+`component/wifi/rtk_app/wifi_feature_disable/wifi_feature_dis_csi.c` is the stub
+that replaces those four functions when the feature is off. The tree's
+`component/wifi/driver` holds only `include/`, `intf/` and `halcommon_rom/`
+headers. So the answer is **(b)**: the report is produced inside firmware and the
+closed HAL, and the open source touches no baseband register. There is nothing to
+probe on AmebaD from this source. The example's report header shows what the
+feature delivers on a supported part: `num_sub_carrier = 52`, 8 + 8 bits per tone,
+`csi_valid`, `csi_sequence`, printed under a `[CH INFO]` label; the Ameba docs say
+the MAC triggers a "CSI circuit" when a packet is received.
+
+### 7.2 Step 5.3 — patchability, from Particle's own source and the live board
+
+Particle's Device OS is LGPL and its KM0 code is in the tree
+(`bootloader/prebootloader/src/rtl872x/`). Facts read from it:
+
+- **The MBR verifies part1 by CRC32 only.** `mbr/main.cpp:45-57`
+  (`isPart1ImageValid`): module bounds, platform id, then `Compute_CRC32` over the
+  module against the trailing word. No signature.
+- **Part1 encryption is optional.** An efuse bit (`PART1_ENCRYPTED_BIT` in
+  `USER_KEY_0`) says whether part1 is RSIP-encrypted; when it is not, the MBR adds
+  the part1 range to the RSIP mask (`mbr/main.cpp:68-95`). An OTA of an unencrypted
+  part1 is refused once encryption is on (`mbr/bootloader_update.c:112-120`).
+- **The Wi-Fi firmware is part of part1 and is loaded from part1 flash into shared
+  RAM at boot** (`part1/wififw_handler.cpp:113-114`, `part1/linker.ld:56-78`,
+  `lib_wifi_fw.a` sections into `WIFI_FW_RAM` = KM4 RAM + 4 K, 80 K). KM4 only
+  tells KM0 where that RAM is (`hal/src/rtl872x/rtl_sdk_support.cpp:363-385`).
+  This is the v6.5.0 layout of the checkout; the board's part1 is module v7 from
+  the Device OS 5.5.1 era.
+- **The Wi-Fi firmware archive is not a blob.** `lib_wifi_fw.a` is 50 objects
+  (Particle's fork) / 40+ (upstream) with full symbol names —
+  `RTL8721D_Init_RAM.o`, `RTL8721D_Cmd_RAM.o`, `RTL8721D_PowerSave_RAM.o`, … —
+  so a rebuilt part1 could wrap or replace individual firmware functions at link
+  time (`--wrap`), with no binary patching. **But nothing in it touches CSI**:
+  `RTL8721D_TxBF_RAM.o` and `RTL8721D_PSD_RAM.o` are empty, there are no `csi`,
+  `ch_info` or beamforming-report symbols, and the `NDP_hdl` / `GetNDPInfo` symbols
+  belong to WoWLAN keep-alive.
+
+Two facts from the 2026-08-25 dump and the live board complicate this:
+
+- **The dump is an XIP view, not raw flash.** `rtl872x_flash_dump` reads
+  `FLASH_MMU_START_ADDR + address`, so RSIP decrypts on the way out. The
+  low-entropy, string-bearing part1 in the dump does **not** show that part1 is
+  unencrypted on flash; only the efuse bit does, and it is unread. (The 16 KiB
+  "MBR" region's one high-entropy block is the RSIP-masked system-data sector at
+  `0x08002000`, not the MBR code.)
+- **Where the Wi-Fi firmware sits on this board is unresolved.** The part1 module
+  is 20 KiB (`0x08014000–0x08018eb4`) and `0x08019000–0x0805dfff` is erased, so the
+  ~100 KiB of firmware text is not in part1 flash on this board. A search for
+  relocation-free 24-byte code windows from both archives found none anywhere in
+  the 8 MB (105 + 68 windows); that is inconclusive because the deployed build may
+  differ from both archives. Reading `0x10006000` (the firmware RAM) from a
+  **KM4** target would settle it; the KM0 target is the wrong core and reading the
+  WLAN window from either wedged the debug port (CSI-FEASIBILITY Update 11).
+
+### 7.3 What this does to the verdict
+
+The corpus precondition for a Nexmon-style patch — unsigned, unencrypted
+firmware — is **half met and half unread**: no signature, encryption unknown. The
+cost side is far below Nexmon: Particle's part1 builds from source, the firmware
+functions are named, and recovery is SWD with a held dump (caveat: the dump is
+plaintext, so writing it back is only correct for regions RSIP does not encrypt).
+The **payoff side is unchanged and is the real blocker**: a firmware patch can only
+copy out a per-tone report the baseband produces, and neither the firmware
+objects, the closed AmebaDplus HAL, nor any host-side probe (Updates 1–10) shows
+this baseband producing one. Route B stays "disproportionate unless the LA
+capture (CSI-FEASIBILITY Track A) or the FAE says the block exists".
+
+### 7.4 Closed: there is no Wi-Fi firmware on this board to patch (2026-09-15, evening)
+
+Read from the live board (`CSI-FEASIBILITY.md` Update 13): efuse `USER_KEY_0`
+bit 0 is set, so **part1 is not encrypted**; the deployed part1 is module version
+7, a 20 KiB Particle power-management image; and no `lib_wifi_fw.a` code or string
+exists in KM0 SRAM, KM4 SRAM or flash. The Realtek MAC firmware is not loaded on
+this Device OS generation and the driver runs without it.
+
+Route B assumed a closed MAC firmware that computes reports and hides them. That
+object does not exist here. What exists is an open, CRC-verified KM0 image with no
+radio role and a closed KM4 driver library we already drive from our own code.
+Whether the baseband contains a CSI report circuit is the only remaining unknown,
+and it is a silicon fact, not a firmware one. **This study is closed as not
+applicable; the question moves to `FAE-QUESTION.md`.**
+
 ---
 
 ## Notes

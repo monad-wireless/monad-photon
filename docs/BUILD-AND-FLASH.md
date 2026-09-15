@@ -278,6 +278,16 @@ a **monolithic** Device OS with the `monad_*` sources linked in, flashed into
 the system-part1 slot at `0x08060000`. MBR, KM0 part1 and the bootloader stay
 untouched, and DFU (hold MODE, tap RESET) restores Particle's system-part1.
 
+### Where things actually are (2026-09-15)
+
+The `..` in the paths below is the parent of `monad-knowledge`, not of this
+repo. On the bench Mac: toolchain
+`/Users/jdubec/Projects/MonadCount/toolchains/gcc-arm-none-eabi-10-2020-q4-major/bin`,
+clean checkout `/Users/jdubec/Projects/MonadCount/device-os-clean`
+(`v6.2.1-143-ge94773ad3`, only `third_party/ambd_sdk/include.mk` modified). The
+incremental build with those absolute paths and the `make` line below took under
+ten minutes and produced `deviceos/target-nomp/deviceos.bin` (1,209,912 bytes).
+
 ### Toolchain
 
 Device OS pins **gcc-arm 10.2.1**. GCC 15/16 fails in three independent ways

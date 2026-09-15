@@ -88,6 +88,10 @@ static void monad_help(void)
 	       "\n\r  dm                    phydm pointer chain + ic type + dbg priority"
 	       "\n\r  bbdump                the driver's own bb_reg_dump"
 	       "\n\r  romlog,<0|1>          un-mute the ROM printer (needed for bbdump)"
+	       "\n\r  efuse[,<hexoff>,<n>]  efuse logical map bytes (default 0x130: part1-encrypted bit)"
+	       "\n\r  laprobe               LA capture engine: read its registers, write-test two"
+	       "\n\r  la,<dbgport>,<mode>[,<sel>,<rate>,<us>,<dma>,<edge>,<ms>]  arm LA, poll, report 0x7c0"
+	       "\n\r  labuf,<page>[,<n>,<direct>]  read n words of a TX-pkt-buffer page (0x140 / 0x8000)"
 	       "\n\r  wr,<hexoff>,<hexval>  single register write (DANGEROUS)"
 	       "\n\r  psd,probe             discover the PSD engine's argument syntax"
 	       "\n\r  psd,once,<args...>    one PSD configure + read"
@@ -346,6 +350,36 @@ static void monad_cmd(void *arg)
 
 	} else if (strcmp(verb, "romlog") == 0) {
 		monad_romlog(argc >= 3 ? atoi(argv[2]) : 1);
+
+	} else if (strcmp(verb, "efuse") == 0) {
+		monad_efuse_dump(argc >= 3 ? monad_hex(argv[2]) : 0x130,
+		                 argc >= 4 ? atoi(argv[3]) : 16);
+
+	} else if (strcmp(verb, "laprobe") == 0) {
+		monad_la_probe();
+
+	} else if (strcmp(verb, "la") == 0) {
+		if (argc < 4) {
+			printf("\n\r[monad] usage: ATMN=la,<dbgport hex>,<mode 0=BB 1=BB+MACtrig 4=MAC>"
+			       "[,<sel hex: mode1 0=crcok 1=crcfail 2=cca 3=reg>,<rate 0=80M..6=1.25M>,"
+			       "<trig_us>,<dma>,<edge>,<timeout_ms>]");
+			return;
+		}
+		monad_la_run(monad_hex(argv[2]), atoi(argv[3]),
+		             argc >= 5 ? monad_hex(argv[4]) : 0,
+		             argc >= 6 ? atoi(argv[5]) : 2,
+		             argc >= 7 ? (u32)atoi(argv[6]) : 100,
+		             argc >= 8 ? atoi(argv[7]) : 0,
+		             argc >= 9 ? atoi(argv[8]) : 0,
+		             argc >= 10 ? atoi(argv[9]) : 3000);
+
+	} else if (strcmp(verb, "labuf") == 0) {
+		if (argc < 3) {
+			printf("\n\r[monad] usage: ATMN=labuf,<page hex>[,<nwords<=1024>,<direct 0|1>]");
+			return;
+		}
+		monad_la_buf(monad_hex(argv[2]), argc >= 4 ? atoi(argv[3]) : 64,
+		             argc >= 5 ? atoi(argv[4]) : 0);
 
 	} else if (strcmp(verb, "wr") == 0) {
 		if (argc < 4) {

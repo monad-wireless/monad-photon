@@ -175,6 +175,22 @@ finding for the thesis, and it is what the controlled-geometry run
   `../captures/bb-*-2026-08-25*`.
 - Prior art for the debug-port method: nexmon (Broadcom), Atheros CSI Tool, FeitCSI
   (Intel AX210).
+- Checked 2026-09-15 (supported-IC lists quoted verbatim in the vault note
+  `_knowledge/hardware/rtl8721dm.md`):
+  - Realtek Wi-Fi CSI solution page, `https://aiot.realmcu.com/en/solution/csi.html` —
+    "Recommended ICs" include **RTL872xD**.
+  - Realtek Wi-Fi CSI developer docs,
+    `https://aiot.realmcu.com/en/latest/rtos/wifi/csi/index.html` — supported SoCs
+    RTL8721Dx, RTL8710E, RTL8720E, RTL8726E, RTL8713E, RTL8730E, RTL8721F, RTL8735C,
+    RTL8735B; RTL8721DM absent.
+  - Ameba IoT docs, Wi-Fi CSI,
+    `https://ameba-aiot.github.io/ameba-iot-docs/freertos/en/latest/rst_rtos/2_wifi_csi/1_wifi_csi_toprst.html`
+    — RTL8721Dx, RTL8720E, RTL8726E, RTL8730E; "the MAC layer receives the packet,
+    then triggers the CSI circuit".
+  - AmebaD SDK, `https://github.com/Ameba-AIoT/ameba-rtos-d` — RTL8721DM among its
+    targets, Apache-2.0, no CSI code.
+  - LA-mode recipe: `aircrack-ng/rtl8812au` tag `v5.6.4.2`,
+    `hal/phydm/phydm_adc_sampling.c` and `.h` (GPL-2.0, Realtek).
 
 ## Update 2: debug port UNLOCKED, first candidate region ruled out (2026-08-25, later)
 
@@ -587,7 +603,198 @@ coarse sensing; the productive engineering is to build the RSSI/occupancy sensor
 on it (faster per-frame RSSI, designed geometry, quantified presence/counting),
 treating the ~20k boards as coarse sensors beside the AX210 CSI fleet.
 
-## Firmware verb reference (route-A build, 2026-08-26)
+## Update 11: the audit of what was never tried, and one new instrument (2026-09-15)
+
+The board came back on the bench with the Debug Probe reattached. Before touching
+it, every route in Updates 1–10 was re-read against the blob, the SDKs and the
+public phydm source, to answer one question: is anything per-tone still untried?
+Five things were, and three of them closed offline.
+
+**Bench state.** `mdw 0x08060000` reads module version `0x1839` = 6201: the
+route-A Device OS 6.2.1 image from 2026-08-26 is in system-part1 (end
+`0x08186a1c`, 1.2 MB). KM0 part1 is Particle's v7 module, unchanged. The console
+on the probe UART (`/dev/cu.usbmodem11402`, 115200) printed nothing and did not
+answer `ATMN=?`. Cause unknown; the board's own USB was not enumerated on the Mac,
+so it is on external power.
+
+**Two debugger facts that correct the record.**
+
+1. **The default access port is KM0.** OpenOCD's examine reported
+   `Cortex-M23 r1p0`. `debug/README.md` said KM4; it was wrong, and is fixed. The
+   driver runs on KM4, so the frame-synchronous breakpoint (R3) still needs a
+   second target, presumably `-ap-num 1`; the one attempt was made on a stalled
+   DAP and proves nothing either way.
+2. **A WLAN read from the debugger wedges the debug port.** One `mdw 0x40083000`
+   through KM0's AP produced "stalled AP operation, issuing ABORT" and a failed
+   read. Every later `init` failed with "Could not find MEM-AP"; a DP ABORT and a
+   `CDBGRSTREQ` pulse did not clear it. Only a power cycle will. This is the
+   general form of the `dap info` warning: the WLAN block is safe only from KM4
+   firmware with power save off. The `wlan_*` OpenOCD procs are retired.
+
+**Closed offline.**
+
+- *CSI mask as a per-tone RAM with a read path.* `phydm_set_csi_mask`
+  (phydm_api.o) writes a **bitmap**: one bit per tone, byte registers
+  `0xd40–0xd48` (64 tones, ic mask `0x00c31f19`) or `0x880–0x890` (128 tones, ic
+  mask `0x000820e6`). No index register, no data register, nothing to read back
+  per tone. Closed.
+- *LA mode in the driver.* `phydm_adc_sampling.o` is a 496-byte member with no
+  symbols; the blob's only trace is the string `la_mode` in phydm_debug.o.
+  Realtek compiled the LA driver out. The hardware question stays open (below).
+- *The `0x8fc` "primary bank".* In the public phydm `0x8fc/0xfa0` is the 11AC-series
+  pair and `0x908/0xdf4` the other pair; this part answered on `0x908/0xdf4`. There
+  is no hidden bank behind `0x8fc`; it is another ic class's register. Update 4's
+  closure stands on its own terms.
+
+**Still open, low prior.** The debug-port header select `0x8f8[25:22]` (`dbghdr`)
+was never swept; the comment in `monad_bb.c` calls it a no-op for this class, but
+no measurement is recorded. One `dbghdr` × `dbgscan` pass settles it.
+
+**The new instrument: LA mode (Track A).** Realtek basebands carry a
+logic-analyser block that samples one debug-port signal at up to the baseband
+clock into the MAC's TX packet buffer, armed by a CRC-OK, CRC-fail, CCA or
+register trigger. The public recipe (rtl8812au v5.6.4.2,
+`hal/phydm/phydm_adc_sampling.c`, non-11AC/non-JGR3 branches) is: BB `0x908` index,
+`0x9a0` trigger select/rate/edge/dma, `0x8b4 = 0x80`; MAC `0x7c0` control and
+status (finish address in `[30:16]`, wrap in `[31]`), `0x7cc[20:18]` trigger-time
+unit; readout by `0x106 = 0x69`, `0x140[15:0] = 0x780 + page`, then the 4 KiB
+window at `0x8000`. Why it matters here: the 2.48 MHz KM4 loop of Update 4 is
+about 30× slower than the baseband clock, and "a per-frame scalar whose early
+sequence never repeats across frames" is also what a **per-tone value stream
+serialised at the BB clock** looks like when undersampled. The LA is the only
+instrument that tells those two apart. Three verbs are written in `monad_bb.c`
+and wired in `monad_entry.c`: `laprobe` (read the LA registers, write-test
+`0x7c0[0]` and `0x9a0[7:5]`, restore), `la` (configure, arm, poll, report
+`0x7c0`), `labuf` (read one TX-buffer page). **Unbuilt, unflashed, untested.**
+Decision rule: if `laprobe` shows the writes do not stick, there is no LA block
+and the route closes. If they stick, arm `la,0x222,1,0` (index `0x222`, the
+per-frame power/EVM candidate of Update 4, CRC-OK trigger) under a ping and read
+pages until the buffer is found. Structure at 40 MHz that the 2.48 MHz loop
+could not see is the positive; noise at 40 MHz is the final negative for the
+debug port.
+
+**Firmware route (Track D).** See `FIRMWARE-PATCH-STUDY.md` §7: the KM0 boot
+module verifies part1 by CRC32 only, the Wi-Fi firmware archive is 40–50 objects
+with symbol names, and Particle's part1 source is open. The verification
+precondition is met; the encryption bit is unread; the payoff is still unknown,
+because nothing in the firmware objects touches CSI.
+
+**References checked this session** are listed at the end of the References
+section, with the supported-IC lists quoted verbatim in the vault hardware note.
+
+## Update 12: Track A run — the MAC has no LA capture engine (2026-09-15, later)
+
+After a power cycle the debug port and the console both came back. The route-A
+image with `laprobe`/`la`/`labuf` was built from the same Device OS 6.2.1 tree
+(`deviceos/build-2026-09-15.log`, text +3.1 KB), flashed over SWD
+(`rtl872x_flash_write_bin` … `0x08060000`, CRC verified), and the board booted
+into it (module end `0x08187634`). Radio powered with `wake` (8 networks seen),
+not associated. Data: `captures/laprobe-2026-09-15-{a..e}.txt`.
+
+**Reads.** MAC `0x7c0` = `0x400f0038`, constant across every read and every
+write; `0x7c4`, `0x7c8`, `0x7cc`, `0x140`, `0x144`, `0x148` = 0; `0x7f0` =
+`0x18f`, `0x7f4`–`0x7fc` = 0. BB `0x9a0` is live (`0x90001053`, `0x91779001`,
+`0x90001001` on successive reads), `0x95c` = `0x04eb9b79`, `0x8b4` =
+`0x03000000`.
+
+**Write tests, all restored afterwards.**
+
+| Register | Path | Wrote | Read back | Verdict |
+|---|---|---|---|---|
+| MAC `0x7c0[0]` (LA enable) | direct bus, word | `…39`, then `0x00000001`, then `0` | `0x400f0038` every time | ignores writes |
+| MAC `0x7c4`, `0x7c8`, `0x7cc` | direct bus | `0x12345678`, `0xa5a5a5a5`, `0xc0000` | `0` | not present |
+| MAC `0x7f0[0]`, `0x7f4`, `0x7f8`, `0x7fc` (8192F-style set) | direct bus | as above | unchanged / `0` | not present |
+| MAC `0x4c` (LED cfg) | direct bus | `0xf` | `0` | not present (no WLAN LED pins) |
+| **MAC `0x618` (BSSID), `0x620` (MAR)** | direct bus | `0x5a5a1234`, `0x0000ffff` | **held** | **control: MAC writes work** |
+| BB `0x9a0[7:5]` (LA rate, non-AC branch) | driver accessor | toggled | unchanged | read-only or other function |
+| **BB `0x95c[7:5]`** (LA rate, 11AC branch) | driver accessor | `…9b99` | **held** | writable, function unknown |
+
+**Reading.** The control rows settle it. Direct-bus writes to real MAC
+registers stick, so the zeros at `0x7c4`–`0x7cc` and `0x7f4`–`0x7fc` are absent
+registers, not blocked writes, and `0x7c0`'s constant `0x400f0038` is a
+read-only word of some other function. The MAC-side LA engine — the block that
+would stream a debug-port signal into the TX packet buffer — is not at either
+address set the public phydm knows. A BB-side register that accepts a write
+(`0x95c`) is of no use without the MAC-side capture path. **Track A is closed:
+this MAC has no logic-analyser capture engine reachable by the public recipe.**
+The 2.48 MHz KM4 loop therefore stays the fastest instrument on the debug port,
+and the Update 4 reading of its result stands: scalars, not a serialised
+per-tone stream that a faster capture would resolve.
+
+**Remaining on the debug port:** the `dbghdr` header sweep (`0x8f8[25:22]`), low
+prior, not run. The per-tone verdict of Update 10 is unchanged.
+
+## Update 13: the two remaining doors are one door (2026-09-15, evening)
+
+The two doors left after Update 12 were a Realtek FAE and a firmware patch. Three
+bench facts collapse the second into the first.
+
+**KM4 is on access port 2.** Enumerated at the DP level (`dap apreg n 0xFC`):
+AP1 and AP2 are AHB-APs, AP0 and AP3 APB-APs; CPUID through AP2 is `0x721fd220`,
+through AP0/AP1 `0x721cd200`. A `cortex_m` target on `-ap-num 2` examines and
+runs. Both cores' SRAM were dumped through it without incident (KM0
+`0x00080000` 64 KiB, KM4 `0x10005000` 476 KiB; scratch, not committed).
+
+**The header select `0x8f8[25:22]` does not exist here.** A write to those bits
+did not stick while the low byte changed on its own
+(`captures/dbghdr-writetest-2026-09-15.txt`). The `dbghdr` loose end is closed.
+
+**Part1 is not encrypted, and there is no Wi-Fi firmware on this board.** New
+verb `efuse` (read-only, `EFUSE_LMAP_READ`, the call Device OS itself uses):
+`USER_KEY_0` at `0x130` = `0xff`, bit 0 set = **part1 not encrypted**; RSIP key
+slot `0x190` is programmed (not all `0xff`), security config `0x1c0/0x1c1` =
+`0xff` (unprogrammed) — `captures/efuse-2026-09-15.txt`. The deployed KM0 part1
+is module **version 7**; the 6.2.1 tree builds version 10 and the 6.5.0 tree
+loads `lib_wifi_fw.a` from part1 flash. Version 7 is 20 KiB of Particle power
+management (its strings: `SOCPS_SleepPG`, `OSC131K_Calibration`, `KM0CG`), and
+no Wi-Fi firmware code window or string (`FWDBG`, `H2C`, `TDMA`, `RsvdPage`)
+appears in KM0 SRAM, KM4 SRAM or the 8 MB flash view. The Realtek MAC firmware
+that on other parts runs power-save offload, coex TDMA and H2C commands is
+simply **not loaded** on this Device OS generation; the driver runs without it,
+and Wi-Fi works (associated on 2026-08-25/26).
+
+**What this means for the firmware door.** A Nexmon-style patch modifies the MAC
+firmware to copy out a report the baseband produces. Here there is no MAC
+firmware to modify, the part1 that exists is open source and CRC-only, and the
+KM4 driver is already ours to call into. So the "firmware route" has no firmware
+in it: if the AmebaD baseband has a CSI report circuit, enabling it is a matter
+of register writes from the KM4 driver context we already control; if it does
+not, no firmware anywhere helps. Both branches hinge on the one fact only
+Realtek can supply. The FAE question (`FAE-QUESTION.md`) is therefore the
+whole remaining programme, and the firmware patch study closes as
+"not applicable on this board".
+
+## Update 14: Realtek's public answer (2026-09-15, night)
+
+Before sending the question in `FAE-QUESTION.md`, both Ameba issue trackers, the
+Ameba forum and the Particle community were searched for prior art. GitHub: no
+CSI issue on `ameba-rtos-d` (26 issues) or on `ameba-rtos` beyond an RTL8720F
+radar project; Particle: none. The Ameba forum has one thread, topic 3588
+(<https://forum.amebaiot.com/t/3588>): on 2024-12-03 **KevinKL, "Realtek
+Employee"**, answered a question about CSI on the RTL8720DN — same AmebaD family
+as this part — with "Currently we do not have this feature for RTL8720DN. If you
+keen, please raise a feature request", pointing at the `ameba-rtos-d` tracker.
+Nobody filed one.
+
+This is the vendor agreeing with Updates 1–13: **AmebaD has no CSI feature**.
+It does not say whether the baseband lacks the report circuit or only the
+firmware/SDK path, and the phrasing suggests the latter. The question is
+narrowed to that gap and the feature request Realtek asked for is drafted in
+`FAE-QUESTION.md`, ready to paste. Filing it is the researcher's decision.
+
+**On "flash the latest Wi-Fi MAC firmware".** The firmware that Device OS ≥ 6.2.1
+part1 (v10) loads is Realtek's AmebaD `lib_wifi_fw.a`: power-save offload, BT
+coexistence TDMA, rate adaptation, H2C command handlers. Its 40–50 objects
+contain no CSI, channel-info or beamforming-report code (§7, this file Update
+11). Loading it changes power management and coex; it cannot create a report
+the baseband does not produce. The AmebaDplus CSI firmware is for different
+silicon and a different KM0 and will not run here. Upgrading part1 to v10 is
+therefore not a CSI step. It becomes step one only if Realtek answers that the
+circuit exists and needs firmware cooperation — then the symbolised
+`lib_wifi_fw.a` objects and Particle's open part1 are what a CSI handler would
+be linked into. Until then, leave part1 at v7.
+
+## Firmware verb reference (route-A build, 2026-08-26; LA and efuse verbs added 2026-09-15)
 
 Baseband / RF: `bb`, `bbd`, `rf`, `bbr`, `bbw`, `rd`, `snap`, `dump`, `diff`,
 `series`, `ts`, `watch`, `wake`, `join`, `connect`, `ip`, `pingap`, `romlog`,
@@ -597,5 +804,7 @@ Debug-port (closed route): `dbgregs`, `dbgclk`, `dbghdr`, `dbg`, `dbgsweep`,
 Coarse sensing (Path C, WORKS): `phy`, `phyv`, `phy2`, `phytrack`.
 Raw phy-status (exp #1): `phyraw`, `phyrawtrack`.
 PSD (R1, closed): `psdbb`, `psddbg`, `psdab`, `psdlive`.
+LA mode (Track A, built and run 2026-09-15, negative: no LA block): `laprobe`, `la`, `labuf`.
+Efuse logical map, read-only (2026-09-15): `efuse[,<hexoff>,<n>]`.
 Host tools (stdlib only): `tools/atmn.py` (UART), `tools/ocd.py` (OpenOCD Tcl RPC),
 `tools/{captrig_analyze,captrig_rank,capstate_rank,capstate_frames,dbgscan_diff}.py`.
