@@ -50,6 +50,9 @@ static int monad_join(char **argv, int argc, int from, char *out, int out_len)
 	return n;
 }
 
+/* Several printf calls, not one: under Device OS monad_printf formats into a
+ * 1024-byte buffer, and one call with the whole list was cut at "cap,<idx>"
+ * (seen on the bench 2026-09-16). Keep each block well under that. */
 static void monad_help(void)
 {
 	printf("\n\rATMN=? "
@@ -66,8 +69,8 @@ static void monad_help(void)
 	       "\n\r  rf,<path>,<hexaddr>   RF register via the driver"
 	       "\n\r  wake                  scan once so the driver powers BB/RF"
 	       "\n\r  join,<ssid>,<pass>    associate (the stimulus: beacons + pings)"
-	       "\n\r  ip                    association state, IP, RSSI"
-	       "\n\r  dbgclk,<0|1>          baseband debug-port clock enable"
+	       "\n\r  ip                    association state, IP, RSSI");
+	printf("\n\r  dbgclk,<0|1>          baseband debug-port clock enable"
 	       "\n\r  dbg,<hexidx>[,<n>]    route BB signal <idx> to 0xfa0, read n times"
 	       "\n\r  dbgsweep,<s>,<e>[,k]  sweep dbg indices, flag per-frame-varying ones"
 	       "\n\r  cap,<idx>,<n>         high-rate capture of one index into RAM"
@@ -78,8 +81,8 @@ static void monad_help(void)
 	       "\n\r  capstate,<idx>,<n>[,<idle>,<ms>] arm on idx0 leaving idle, capture idx"
 	       "\n\r  connect               WiFi.connect() with the stored credentials"
 	       "\n\r  pingap,<n>            ping the gateway n times (OFDM frames in)"
-	       "\n\r  dbgscan,<s>,<e>[,k]   compact classify of dbg indices s..e (direct bus)"
-	       "\n\r  phy                   named per-packet RSSI/EVM/CFO (phydm dump)"
+	       "\n\r  dbgscan,<s>,<e>[,k]   compact classify of dbg indices s..e (direct bus)");
+	printf("\n\r  phy                   named per-packet RSSI/EVM/CFO (phydm dump)"
 	       "\n\r  phyv                  named phydm stats read straight from RAM"
 	       "\n\r  phy2[,<ms>]           named RSSI/CFO/FA with a real FA-counter window"
 	       "\n\r  phytrack,<n>[,<ms>]   n rounds of phy2 as CSV (still/walk test)"
@@ -91,7 +94,11 @@ static void monad_help(void)
 	       "\n\r  efuse[,<hexoff>,<n>]  efuse logical map bytes (default 0x130: part1-encrypted bit)"
 	       "\n\r  laprobe               LA capture engine: read its registers, write-test two"
 	       "\n\r  la,<dbgport>,<mode>[,<sel>,<rate>,<us>,<dma>,<edge>,<ms>]  arm LA, poll, report 0x7c0"
-	       "\n\r  labuf,<page>[,<n>,<direct>]  read n words of a TX-pkt-buffer page (0x140 / 0x8000)"
+	       "\n\r  labuf,<page>[,<n>,<direct>]  read n words of a TX-pkt-buffer page (0x140 / 0x8000)");
+	printf("\n\r  clk[,<ms>]            timebase check: cycles + ticks before/after a sleep"
+	       "\n\r  rssitrack,<n>[,<ms>[,<mode>]]  fixed-cadence RSSI log; mode 1 adds phydm fields"
+	       "\n\r  bgping,<n>,<ms> | bgping,stat | bgping,stop   background gateway pings"
+	       "\n\r  reset                 System.reset()"
 	       "\n\r  wr,<hexoff>,<hexval>  single register write (DANGEROUS)"
 	       "\n\r  psd,probe             discover the PSD engine's argument syntax"
 	       "\n\r  psd,once,<args...>    one PSD configure + read"
@@ -380,6 +387,33 @@ static void monad_cmd(void *arg)
 		}
 		monad_la_buf(monad_hex(argv[2]), argc >= 4 ? atoi(argv[3]) : 64,
 		             argc >= 5 ? atoi(argv[4]) : 0);
+
+	} else if (strcmp(verb, "clk") == 0) {
+		monad_clk(argc >= 3 ? atoi(argv[2]) : 5000);
+
+	} else if (strcmp(verb, "rssitrack") == 0) {
+		if (argc < 3) { printf("\n\r[monad] usage: ATMN=rssitrack,<n>[,<ms>[,<mode 0|1>]]"); return; }
+		monad_rssi_track(atoi(argv[2]), argc >= 4 ? atoi(argv[3]) : 2200,
+		                 argc >= 5 ? atoi(argv[4]) : 0);
+
+	} else if (strcmp(verb, "bgping") == 0) {
+		extern int  monad_host_bgping(int n, int ms);
+		extern void monad_host_bgping_stat(void);
+		extern void monad_host_bgping_stop(void);
+		if (argc >= 3 && strcmp(argv[2], "stat") == 0) {
+			monad_host_bgping_stat();
+		} else if (argc >= 3 && strcmp(argv[2], "stop") == 0) {
+			monad_host_bgping_stop();
+		} else if (argc >= 4) {
+			int rc = monad_host_bgping(atoi(argv[2]), atoi(argv[3]));
+			printf("\n\r[monad] bgping: %s", rc == 0 ? "started" : "already running");
+		} else {
+			printf("\n\r[monad] usage: ATMN=bgping,<n>,<ms> | bgping,stat | bgping,stop");
+		}
+
+	} else if (strcmp(verb, "reset") == 0) {
+		extern void monad_host_reset(void);
+		monad_host_reset();
 
 	} else if (strcmp(verb, "wr") == 0) {
 		if (argc < 4) {

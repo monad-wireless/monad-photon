@@ -1049,6 +1049,111 @@ void monad_phy_track(int n, int window_ms)
 }
 
 /* ================================================================
+ * 2026-09-16 -- one-board benchmark instrumentation. Protocol:
+ * monad-knowledge/publications/photon2-csi-medium/NEXT-DATA.md.
+ *
+ * clk[,ms] -- timebase check for monad_cycles(). Prints the constants the
+ * conversion rests on (SystemCoreClock, SysTick->LOAD, the RTOS tick rate),
+ * stamps cycles and ticks, sleeps `ms`, stamps again. The host measures the
+ * wall gap between the two K lines with its own monotonic clock and compares
+ * it with delta_cycles / coreclk. Both K lines have the same length, so the
+ * serial transport cancels in the difference. ms <= 20000 keeps the u32
+ * cycle delta under 2^32 at 200 MHz. */
+void monad_clk(int ms)
+{
+	u64 c0, c1;
+	u32 t0, t1;
+
+	if (ms < 100) ms = 100;
+	if (ms > 20000) ms = 20000;
+	printf("\n\r[monad] CLK coreclk=%lu systick_load=%lu tick_hz=%lu tick_ms=%lu sleep_ms=%d",
+	       (unsigned long)SystemCoreClock, (unsigned long)SysTick->LOAD,
+	       (unsigned long)configTICK_RATE_HZ, (unsigned long)portTICK_PERIOD_MS, ms);
+	c0 = monad_cycles();
+	t0 = (u32)xTaskGetTickCount();
+	printf("\n\rK 0 %010lu %010lu", (unsigned long)(u32)c0, (unsigned long)t0);
+	vTaskDelay(pdMS_TO_TICKS(ms));
+	c1 = monad_cycles();
+	t1 = (u32)xTaskGetTickCount();
+	printf("\n\rK 1 %010lu %010lu", (unsigned long)(u32)c1, (unsigned long)t1);
+	printf("\n\r[monad] CLK delta_cycles=%lu delta_ticks=%lu end",
+	       (unsigned long)(u32)(c1 - c0), (unsigned long)(t1 - t0));
+}
+
+/* rssitrack n ms mode -- fixed-cadence RSSI logger for Benchmark 2.
+ * mode 0: link RSSI only.  mode 1: link RSSI plus the watchdog-latched phydm
+ * fields phytrack prints (rssi_min, per-path min/max, cfo, FA/CCA/CRC).
+ * Per row: index, acquisition-start tick (ms), wifi_get_rssi() duration in
+ * cycles, its return code, the link-ready flag, RSSI [, diagnostics].
+ * vTaskDelayUntil holds the period from acquisition start to acquisition
+ * start (phytrack's vTaskDelay after formatting did not), and a wake more
+ * than half a period late is counted on the device. Nothing here forces a
+ * phydm refresh: the diagnostic fields are what the ~2 s watchdog last
+ * latched, so a repeated value is not evidence of a stale poll. */
+extern int monad_host_ready(void);
+
+void monad_rssi_track(int n, int period_ms, int mode)
+{
+	void *dmv = NULL;
+	u32 dm = 0, fa = 0;
+	TickType_t next, per;
+	int i, late = 0, rc_err = 0;
+
+	if (mode) {
+		dmv = monad_dm();
+		if (!dmv)
+			return;
+		dm = (u32)dmv;
+		fa = dm + 0x3100;
+	}
+	if (n < 1) n = 1;
+	if (period_ms < 100) period_ms = 100;
+	per = pdMS_TO_TICKS(period_ms);
+	printf("\n\r[monad] RSSITRACK n=%d period=%dms mode=%d coreclk=%lu",
+	       n, period_ms, mode, (unsigned long)SystemCoreClock);
+	if (mode)
+		printf("\n\rH i t_ms dt_cyc rc ready rssi rmin pmin pmax cfo0 cfo1"
+		       " fa_cck fa_ofdm fa_tot cca_cck cca_ofdm crc_ok crc_err");
+	else
+		printf("\n\rH i t_ms dt_cyc rc ready rssi");
+	next = xTaskGetTickCount();
+	for (i = 0; i < n; i++) {
+		int rssi = 0, rc, ready;
+		u32 t_ms, c0, c1;
+
+		if (i) {
+			vTaskDelayUntil(&next, per);
+			if ((s32)(xTaskGetTickCount() - next) > (s32)(per / 2))
+				late++;
+		}
+		t_ms = (u32)xTaskGetTickCount() * portTICK_PERIOD_MS;
+		ready = monad_host_ready();
+		c0 = (u32)monad_cycles();
+		rc = wifi_get_rssi(&rssi);
+		c1 = (u32)monad_cycles();
+		if (rc != 0)
+			rc_err++;
+		if (mode)
+			printf("\n\rR %d %lu %lu %d %d %d %d %d %d %ld %ld %lu %lu %lu %lu %lu %lu %lu",
+			       i, (unsigned long)t_ms, (unsigned long)(c1 - c0), rc, ready, rssi,
+			       (int)*(volatile u8 *)(dm + 0x131), (int)*(volatile u8 *)(dm + 0x133),
+			       (int)*(volatile u8 *)(dm + 0x134),
+			       (long)*(volatile s32 *)(dm + 0x198), (long)*(volatile s32 *)(dm + 0x19c),
+			       (unsigned long)*(volatile u32 *)(fa + 0x3c),
+			       (unsigned long)*(volatile u32 *)(fa + 0x50),
+			       (unsigned long)*(volatile u32 *)(fa + 0x54),
+			       (unsigned long)*(volatile u32 *)(fa + 0x58),
+			       (unsigned long)*(volatile u32 *)(fa + 0x5c),
+			       (unsigned long)*(volatile u32 *)(fa + 0x60),
+			       (unsigned long)*(volatile u32 *)(fa + 0x64));
+		else
+			printf("\n\rR %d %lu %lu %d %d %d",
+			       i, (unsigned long)t_ms, (unsigned long)(c1 - c0), rc, ready, rssi);
+	}
+	printf("\n\r[monad] RSSITRACK end n=%d late=%d rc_err=%d", n, late, rc_err);
+}
+
+/* ================================================================
  * R1 — amplitude CSI via the baseband PSD engine, WITHOUT MP mode.
  *
  * phydm_psd_para_setting / phydm_psd_init only write BB registers via

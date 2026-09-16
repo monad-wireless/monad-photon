@@ -69,6 +69,84 @@ extern "C" int monad_host_pingap(int n)
 	return ok;
 }
 
+/* 2026-09-16 -- one-board benchmark host functions (NEXT-DATA.md). */
+extern "C" int monad_host_ready(void)
+{
+	return WiFi.ready() ? 1 : 0;
+}
+
+extern "C" void monad_host_reset(void)
+{
+	monad_printf("\n\r[monad] RESET");
+	delay(100);
+	System.reset();
+}
+
+/* ATMN=bgping,<n>,<ms> -- a fixed, logged traffic workload for Benchmark 1
+ * that runs beside the console thread: one gateway ping every <ms> for <n>
+ * pings. Silent while running, so it cannot interleave with a capture dump;
+ * ATMN=bgping,stat prints the ledger and ATMN=bgping,stop ends it early.
+ * One worker thread is created on first use and never exits (it idles when
+ * there is no work), so no thread teardown semantics are relied upon. */
+static volatile int s_bg_active = 0, s_bg_stop = 0;
+static volatile int s_bg_sent = 0, s_bg_ok = 0, s_bg_target = 0, s_bg_period = 0;
+static volatile unsigned long s_bg_t0 = 0, s_bg_t1 = 0;
+static Thread *s_bg_thread = nullptr;
+
+static os_thread_return_t bg_ping_worker()
+{
+	for (;;) {
+		if (!s_bg_active) {
+			delay(50);
+			continue;
+		}
+		IPAddress gw = WiFi.gatewayIP();
+		s_bg_t0 = millis();
+		while (s_bg_sent < s_bg_target && !s_bg_stop) {
+			unsigned long t = millis();
+			int ok = WiFi.ping(gw, 1);
+			s_bg_sent = s_bg_sent + 1;
+			s_bg_ok = s_bg_ok + ok;
+			unsigned long el = millis() - t;
+			if (el < (unsigned long)s_bg_period)
+				delay(s_bg_period - el);
+		}
+		s_bg_t1 = millis();
+		s_bg_active = 0;
+	}
+}
+
+extern "C" int monad_host_bgping(int n, int ms)
+{
+	if (s_bg_active)
+		return -1;
+	if (n < 1) n = 1;
+	if (ms < 20) ms = 20;
+	s_bg_sent = 0;
+	s_bg_ok = 0;
+	s_bg_target = n;
+	s_bg_period = ms;
+	s_bg_stop = 0;
+	s_bg_t0 = s_bg_t1 = 0;
+	if (!s_bg_thread)
+		s_bg_thread = new Thread("bgping", bg_ping_worker, OS_THREAD_PRIORITY_DEFAULT, 4096);
+	s_bg_active = 1;
+	return 0;
+}
+
+extern "C" void monad_host_bgping_stop(void)
+{
+	s_bg_stop = 1;
+}
+
+extern "C" void monad_host_bgping_stat(void)
+{
+	unsigned long t1 = s_bg_active ? millis() : s_bg_t1;
+	monad_printf("\n\r[monad] BGPING active=%d sent=%d ok=%d target=%d period=%dms elapsed=%lums",
+	             (int)s_bg_active, (int)s_bg_sent, (int)s_bg_ok, (int)s_bg_target,
+	             (int)s_bg_period, (unsigned long)(s_bg_t0 ? t1 - s_bg_t0 : 0));
+}
+
 extern "C" void monad_host_ip(void)
 {
 	IPAddress ip = WiFi.localIP();

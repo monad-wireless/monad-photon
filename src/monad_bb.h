@@ -58,3 +58,7 @@ void  monad_la_buf(u32 page, int nwords, int direct);
 
 /* 2026-09-15: efuse logical map, read-only (firmware-route preconditions). */
 void  monad_efuse_dump(u32 off, int n);
+
+/* 2026-09-16: one-board benchmark instrumentation (NEXT-DATA.md). */
+void  monad_clk(int ms);                              /* timebase check */
+void  monad_rssi_track(int n, int period_ms, int mode); /* fixed-cadence logger */
